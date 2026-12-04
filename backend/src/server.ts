@@ -3,6 +3,7 @@ import cors from "cors";
 import dotenv from "dotenv";
 import assessmentRoutes from "./routes/assessment.routes";
 import adminRoutes from "./routes/admin.routes";
+import { setupDatabase } from "./db";
 
 dotenv.config();
 
@@ -24,6 +25,13 @@ app.get("/api/health", (_req, res) => {
 app.use("/api", assessmentRoutes);
 app.use("/api/admin", adminRoutes);
 
-app.listen(PORT, () => {
-  console.log(`Backend running at http://localhost:${PORT}`);
-});
+setupDatabase()
+  .then(() => {
+    app.listen(PORT, () => {
+      console.log(`Backend running at http://localhost:${PORT}`);
+    });
+  })
+  .catch((err) => {
+    console.error("[db] Gagal menyiapkan database:", err);
+    process.exit(1);
+  });
