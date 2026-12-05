@@ -1,5 +1,7 @@
+import path from "path";
 import dotenv from "dotenv";
-dotenv.config();
+// Baca backend/.env, lalu .env di folder paling luar (tempat rahasia di StackBlitz)
+dotenv.config({ path: [path.resolve(process.cwd(), ".env"), path.resolve(process.cwd(), "../.env")] });
 
 import { createApp } from "./app";
 import { setupDatabase } from "./db";
