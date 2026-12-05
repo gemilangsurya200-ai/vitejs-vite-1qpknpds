@@ -3,4 +3,10 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
+  server: {
+    // Saat development, permintaan ke /api diteruskan ke backend Express (cd backend && npm run dev).
+    proxy: {
+      '/api': 'http://localhost:4000',
+    },
+  },
 });
