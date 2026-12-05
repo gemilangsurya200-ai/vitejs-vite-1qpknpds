@@ -20,7 +20,13 @@ if (!process.env.AUTH_TOKEN_SECRET || process.env.AUTH_TOKEN_SECRET.length < 32)
 
 const app = express();
 const PORT = Number(process.env.PORT) || 4000;
-const CORS_ORIGIN = process.env.CORS_ORIGIN || "http://localhost:5173";
+
+// Boleh lebih dari satu origin, dipisah koma.
+const ALLOWED_ORIGINS = (process.env.CORS_ORIGIN || "http://localhost:5173")
+  .split(",")
+  .map((o) => o.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
 const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const trustProxyValue =
   process.env.TRUST_PROXY?.trim() ||
@@ -40,8 +46,11 @@ app.use((req, res, next) => {
   if (
     STATE_CHANGING_METHODS.has(req.method) &&
     origin &&
-    origin !== CORS_ORIGIN
+    !ALLOWED_ORIGINS.includes(origin)
   ) {
+    console.warn(
+      `[origin] ditolak: "${origin}" (diizinkan: "${ALLOWED_ORIGINS.join(", ")}")`
+    );
     res.status(403).json({
       success: false,
       message: "Origin tidak diizinkan.",
@@ -52,7 +61,7 @@ app.use((req, res, next) => {
 });
 app.use(
   cors({
-    origin: CORS_ORIGIN,
+    origin: ALLOWED_ORIGINS,
     credentials: true,
   })
 );
