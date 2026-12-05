@@ -4,7 +4,9 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/dev.mjs",
+    "dev:web": "vite",
+    "dev:api": "cd backend && npm run dev",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "lint": "eslint ."
