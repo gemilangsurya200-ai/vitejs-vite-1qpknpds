@@ -1,9 +1,11 @@
 import { useId, useState, type FormEvent } from "react";
 import { ArrowRight, Eye, EyeOff, Lock, User } from "lucide-react";
 import { translations, type Language } from "../../data/translations";
+import { errorText } from "../../utils/api";
 
 interface LoginFormProps {
-  onLoginSuccess: (email: string) => void;
+  /** Melempar error jika login gagal; pesannya ditampilkan di form. */
+  onLoginSuccess: (identifier: string, password: string, remember: boolean) => Promise<void>;
   onSwitchToRegister: () => void;
   onAdminLogin: () => void;
   language: Language;
@@ -24,15 +26,25 @@ export default function LoginForm({
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(false);
   const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (submitting) return;
     if (!identifier.trim() || !password) {
       setError(copy.signInError);
       return;
     }
     setError("");
-    onLoginSuccess(identifier.trim());
+    setInfo("");
+    setSubmitting(true);
+    try {
+      await onLoginSuccess(identifier.trim(), password, remember);
+    } catch (err) {
+      setError(errorText(err, copy));
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -104,9 +116,16 @@ export default function LoginForm({
             />
             {copy.rememberMe}
           </label>
-          <a href="#" className="font-medium text-primary-600 hover:text-primary-700">
+          <button
+            type="button"
+            onClick={() => {
+              setError("");
+              setInfo(copy.forgotPasswordHint);
+            }}
+            className="font-medium text-primary-600 hover:text-primary-700"
+          >
             {copy.forgotPassword}
-          </a>
+          </button>
         </div>
 
         {error && (
@@ -114,13 +133,21 @@ export default function LoginForm({
             {error}
           </p>
         )}
+        {info && !error && (
+          <p role="status" className="rounded-lg bg-slate-100 px-3 py-2 text-sm text-slate-700">
+            {info}
+          </p>
+        )}
 
         <button
           type="submit"
-          className="group flex w-full items-center justify-center gap-2 rounded-lg bg-brand-gradient px-4 py-3 text-sm font-semibold text-white shadow-md shadow-primary-600/25 transition hover:opacity-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 active:scale-[0.99]"
+          disabled={submitting}
+          className="group disabled:cursor-wait disabled:opacity-70 flex w-full items-center justify-center gap-2 rounded-lg bg-brand-gradient px-4 py-3 text-sm font-semibold text-white shadow-md shadow-primary-600/25 transition hover:opacity-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 active:scale-[0.99]"
         >
-          {copy.signIn}
-          <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+          {submitting ? copy.pleaseWait : copy.signIn}
+          {!submitting && (
+            <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+          )}
         </button>
       </form>
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -11,13 +11,12 @@ import {
 } from "recharts";
 import { Download, Gauge, LogOut, ShieldAlert, Users } from "lucide-react";
 import LanguageToggle from "../components/LanguageToggle";
-import { ADMIN_SEED_RECORDS } from "../data/adminSeedData";
 import {
   translations,
   type Language,
 } from "../data/translations";
 import type { PersonaType, StudentAssessmentRecord } from "../types";
-import { getAllStudentAssessmentRecords } from "../utils/storage";
+import { api, errorText } from "../utils/api";
 
 interface AdminDashboardViewProps {
   onLogout: () => void;
@@ -50,16 +49,18 @@ function getPersonaLabel(persona: PersonaType, language: Language): string {
 }
 
 function getStudentName(record: StudentAssessmentRecord): string {
-  if (record.user.fullName?.trim()) return record.user.fullName.trim();
-  return record.user.email.split("@")[0] || record.user.email;
+  return record.user.fullName?.trim() || record.user.email || record.user.studentNumber || "-";
 }
 
+/** Kolom "NIM": NIM jika mendaftar dengan NIM, selain itu email. */
 function getStudentNumber(record: StudentAssessmentRecord): string {
-  return record.user.email.split("@")[0] || record.user.id;
+  return record.user.studentNumber ?? record.user.email ?? "-";
 }
 
 function escapeCsv(value: string | number): string {
-  const text = String(value);
+  let text = String(value);
+  // Cegah teks seperti "=HYPERLINK(...)" dijalankan sebagai rumus saat CSV dibuka di Excel
+  if (typeof value === "string" && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
   return `"${text.replace(/"/g, '""')}"`;
 }
 
@@ -71,11 +72,28 @@ export default function AdminDashboardView({
   const copy = translations[language];
   const [personaFilter, setPersonaFilter] = useState<PersonaType | "all">("all");
   const [exportError, setExportError] = useState("");
+  const [records, setRecords] = useState<StudentAssessmentRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
 
-  const records = useMemo(
-    () => [...getAllStudentAssessmentRecords(), ...ADMIN_SEED_RECORDS],
-    []
-  );
+  /** Mengambil asesmen terakhir setiap mahasiswa dari database. */
+  const loadRecords = useCallback(async () => {
+    setLoading(true);
+    setLoadError("");
+    try {
+      const { records: data } = await api.adminStudents();
+      setRecords(data);
+    } catch (err) {
+      setLoadError(`${copy.loadDataFailed} ${errorText(err, copy)}`);
+    } finally {
+      setLoading(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    loadRecords();
+  }, [loadRecords]);
   const filteredRecords = records.filter(
     ({ result }) => personaFilter === "all" || result.persona === personaFilter
   );
@@ -180,6 +198,27 @@ export default function AdminDashboardView({
           </h1>
           <p className="mt-1 text-sm text-slate-500">{copy.adminDashboardSubtitle}</p>
         </div>
+
+        {loading && (
+          <p role="status" className="mb-4 text-sm text-slate-500">
+            {copy.loadingData}
+          </p>
+        )}
+        {loadError && (
+          <div
+            role="alert"
+            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+          >
+            <span>{loadError}</span>
+            <button
+              type="button"
+              onClick={loadRecords}
+              className="rounded-md border border-red-300 bg-white px-3 py-1.5 font-semibold text-red-700 hover:bg-red-50"
+            >
+              {copy.retry}
+            </button>
+          </div>
+        )}
 
         <section aria-label={language === "id" ? "Ringkasan KPI" : "KPI summary"} className="grid gap-4 sm:grid-cols-3">
           <article className="rounded-xl2 border border-slate-100 bg-white p-5 shadow-card">

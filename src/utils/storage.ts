@@ -1,121 +1,73 @@
-import type {
-  AssessmentResult,
-  DimensionScores,
-  PersonaType,
-  StudentAssessmentRecord,
-  UserProfile,
-} from "../types";
+/**
+ * Penyimpanan sesi login di browser.
+ *
+ * Yang disimpan hanya TOKEN dari backend dan perannya (mahasiswa/admin).
+ * Data akun dan hasil asesmen sekarang tersimpan di database, bukan di browser.
+ *
+ * - "Ingat saya" dicentang  → localStorage (tetap login setelah browser ditutup)
+ * - tidak dicentang / admin → sessionStorage (keluar otomatis saat tab ditutup)
+ */
 
-const KEY_SESSION = "aem:session";
-const KEY_USERS = "aem:users";
-const keyHistory = (userId: string) => `aem:history:${userId}`;
-const MAX_HISTORY = 50;
+export type SessionRole = "user" | "admin";
 
-function read<T>(key: string, fallback: T): T {
+interface Session {
+  token: string;
+  role: SessionRole;
+}
+
+const KEY = "aem:session";
+
+function safe<T>(fn: () => T, fallback: T): T {
   try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
+    return fn();
   } catch {
     return fallback;
   }
 }
 
-function write(key: string, value: unknown): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch (err) {
-    console.error(`[storage] gagal menyimpan "${key}"`, err);
-  }
+function parse(raw: string | null): Session | null {
+  if (!raw) return null;
+  const value = safe(() => JSON.parse(raw) as Partial<Session>, null);
+  return value && typeof value.token === "string" && (value.role === "user" || value.role === "admin")
+    ? { token: value.token, role: value.role }
+    : null;
 }
 
-function isUserProfile(v: unknown): v is UserProfile {
-  if (!v || typeof v !== "object") return false;
-  const u = v as Record<string, unknown>;
+export function saveSession(token: string, role: SessionRole, remember: boolean): void {
+  clearSession();
+  const target = remember ? localStorage : sessionStorage;
+  safe(() => target.setItem(KEY, JSON.stringify({ token, role })), undefined);
+}
+
+export function getSession(): Session | null {
   return (
-    typeof u.id === "string" &&
-    typeof u.email === "string" &&
-    typeof u.academicYear === "string"
+    parse(safe(() => sessionStorage.getItem(KEY), null)) ??
+    parse(safe(() => localStorage.getItem(KEY), null))
   );
 }
 
-function isAssessmentResult(v: unknown): v is AssessmentResult {
-  if (!v || typeof v !== "object") return false;
-  const result = v as Record<string, unknown>;
-  const scores = result.dimensionScores as Partial<DimensionScores> | undefined;
-  return (
-    typeof result.id === "string" &&
-    typeof result.timestamp === "string" &&
-    !!scores &&
-    ["frequency", "reliance", "transparency", "ethics", "autonomy"].every(
-      (key) => typeof scores[key as keyof DimensionScores] === "number"
-    ) &&
-    typeof result.persona === "string" &&
-    typeof result.dominantWeakness === "string"
-  );
+export function getToken(): string | null {
+  return getSession()?.token ?? null;
 }
 
-/** ID deterministik dari email, agar riwayat tetap terhubung setelah logout/login. */
-export const buildUserId = (email: string): string =>
-  `user_${email.trim().toLowerCase()}`;
-
-/* ───────── User / session ───────── */
-
-export function saveUser(user: UserProfile): void {
-  write(KEY_SESSION, user);
-  const users = read<Record<string, UserProfile>>(KEY_USERS, {});
-  users[user.email.trim().toLowerCase()] = user;
-  write(KEY_USERS, users);
+export function clearSession(): void {
+  safe(() => sessionStorage.removeItem(KEY), undefined);
+  safe(() => localStorage.removeItem(KEY), undefined);
 }
 
-export function getUser(): UserProfile | null {
-  const user = read<unknown>(KEY_SESSION, null);
-  return isUserProfile(user) ? user : null;
-}
-
-/** Mengakhiri sesi. Profil terdaftar dan riwayat asesmen tetap tersimpan. */
-export function clearUser(): void {
-  try {
-    localStorage.removeItem(KEY_SESSION);
-  } catch {
-    /* abaikan */
-  }
-}
-
-export function findUserByEmail(email: string): UserProfile | null {
-  const users = read<Record<string, unknown>>(KEY_USERS, {});
-  const found = users[email.trim().toLowerCase()];
-  return isUserProfile(found) ? found : null;
-}
-
-/* ───────── Assessment (dipisah per user yang sedang login) ───────── */
-
-export function saveAssessmentResult(result: AssessmentResult): void {
-  const user = getUser();
-  if (!user) return;
-  const history = getAssessmentHistory();
-  write(keyHistory(user.id), [...history, result].slice(-MAX_HISTORY));
-}
-
-export function getAssessmentHistory(): AssessmentResult[] {
-  const user = getUser();
-  if (!user) return [];
-  const history = read<unknown>(keyHistory(user.id), []);
-  return Array.isArray(history) ? (history as AssessmentResult[]) : [];
-}
-
-export function getLatestAssessment(): AssessmentResult | null {
-  const history = getAssessmentHistory();
-  return history.length ? history[history.length - 1] : null;
-}
-
-/** Returns the latest locally stored assessment for every registered student. */
-export function getAllStudentAssessmentRecords(): StudentAssessmentRecord[] {
-  const users = read<Record<string, unknown>>(KEY_USERS, {});
-  return Object.values(users).flatMap((value) => {
-    if (!isUserProfile(value)) return [];
-    const history = read<unknown>(keyHistory(value.id), []);
-    if (!Array.isArray(history)) return [];
-    const latest = [...history].reverse().find(isAssessmentResult);
-    return latest ? [{ user: value, result: latest }] : [];
-  });
+/**
+ * Membersihkan data versi lama (sebelum ada database) yang dulu disimpan di browser:
+ * akun, riwayat asesmen, dan sesi. Aman dipanggil berkali-kali.
+ */
+export function removeLegacyLocalData(): void {
+  safe(() => {
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && (k === "aem:users" || k.startsWith("aem:history:"))) keys.push(k);
+    }
+    keys.forEach((k) => localStorage.removeItem(k));
+    const old = localStorage.getItem(KEY);
+    if (old && !parse(old)) localStorage.removeItem(KEY); // format sesi lama
+  }, undefined);
 }

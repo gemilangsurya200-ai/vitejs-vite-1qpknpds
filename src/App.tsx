@@ -1,19 +1,18 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import AuthLayout from "./components/auth/AuthLayout";
 import LoginForm from "./components/auth/LoginForm";
 import RegisterForm, { type RegisterData } from "./components/auth/RegisterForm";
+import AdminLoginForm from "./components/auth/AdminLoginForm";
 import AssessmentWizard from "./components/assessment/AssessmentWizard";
 import Dashboard from "./pages/Dashboard";
 import AdminDashboardView from "./pages/AdminDashboardView";
-import type { Language } from "./data/translations";
+import { translations, type Language } from "./data/translations";
+import { api, ApiError, setUnauthorizedHandler } from "./utils/api";
 import {
-  buildUserId,
-  clearUser,
-  findUserByEmail,
-  getLatestAssessment,
-  getUser,
-  saveAssessmentResult,
-  saveUser,
+  clearSession,
+  getSession,
+  removeLegacyLocalData,
+  saveSession,
 } from "./utils/storage";
 import {
   calculateDimensionScores,
@@ -22,134 +21,235 @@ import {
 } from "./utils/scoringEngine";
 import type { AssessmentAnswer, AssessmentResult, UserProfile } from "./types";
 
-type View = "auth" | "assessment" | "dashboard" | "admin";
-type AuthMode = "login" | "register";
+type View = "loading" | "auth" | "assessment" | "dashboard" | "admin";
+type AuthMode = "login" | "register" | "admin";
 
 const createId = (): string =>
   globalThis.crypto?.randomUUID?.() ??
   `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 export default function App() {
-  // Auto-login dari localStorage saat pertama kali dimuat
-  const [user, setUser] = useState<UserProfile | null>(() => getUser());
-  const [result, setResult] = useState<AssessmentResult | null>(() =>
-    getUser() ? getLatestAssessment() : null
-  );
-  const [view, setView] = useState<View>(() => {
-    if (!getUser()) return "auth";
-    return getLatestAssessment() ? "dashboard" : "assessment";
-  });
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [result, setResult] = useState<AssessmentResult | null>(null);
+  const [view, setView] = useState<View>("loading");
   const [authMode, setAuthMode] = useState<AuthMode>("login");
   const [language, setLanguage] = useState<Language>("id");
+  const [notice, setNotice] = useState("");
+  const copy = translations[language];
 
-  /** Set sesi, lalu arahkan ke dashboard (jika sudah punya hasil) atau asesmen. */
-  const startSession = (profile: UserProfile) => {
-    saveUser(profile); // harus sebelum getLatestAssessment (riwayat per user)
-    const latest = getLatestAssessment();
-    setUser(profile);
-    setResult(latest);
-    setView(latest ? "dashboard" : "assessment");
-  };
-
-  const handleLogin = (email: string) => {
-    const profile = findUserByEmail(email) ?? {
-      id: buildUserId(email),
-      email: email.trim(),
-      academicYear: "Belum diatur",
-    };
-    startSession(profile);
-  };
-
-  const handleAdminLogin = () => setView("admin");
-
-  const handleRegister = (data: RegisterData) => {
-    startSession({
-      id: buildUserId(data.email),
-      email: data.email.trim(),
-      academicYear: data.academicYear,
-      fullName: data.fullName,
-    });
-  };
-
-  const handleLogout = () => {
-    clearUser();
+  const goToLogin = (mode: AuthMode = "login") => {
     setUser(null);
     setResult(null);
-    setAuthMode("login");
+    setAuthMode(mode);
     setView("auth");
   };
 
-  const handleAssessmentComplete = (answers: AssessmentAnswer[]) => {
+  /** Setelah login/daftar: ke dashboard jika sudah pernah asesmen, jika belum ke asesmen. */
+  const enterAsStudent = async (profile: UserProfile) => {
+    const { assessment } = await api.latestAssessment();
+    setUser(profile);
+    setResult(assessment);
+    setView(assessment ? "dashboard" : "assessment");
+  };
+
+  /* ───────── Saat halaman dibuka: lanjutkan sesi yang tersimpan ───────── */
+  useEffect(() => {
+    removeLegacyLocalData();
+    // Token ditolak server di tengah pemakaian (kedaluwarsa/akun dinonaktifkan) → kembali ke login
+    setUnauthorizedHandler(() => {
+      setNotice(translations[language].errorSessionExpired);
+      goToLogin();
+    });
+
+    const session = getSession();
+    if (!session) {
+      setView("auth");
+      return;
+    }
+
+    (async () => {
+      try {
+        if (session.role === "admin") {
+          await api.adminMe();
+          setView("admin");
+        } else {
+          const { user: profile } = await api.me();
+          await enterAsStudent(profile);
+        }
+      } catch (err) {
+        // Server tidak terjangkau: sesi dibiarkan, tampilkan pesan. Token tidak valid: sudah dihapus api.ts.
+        if (err instanceof ApiError && err.code === "NETWORK") {
+          setNotice(translations[language].errorNetwork);
+        }
+        setView("auth");
+      }
+    })();
+
+    return () => setUnauthorizedHandler(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* ───────── Login / daftar (error dilempar ke form untuk ditampilkan) ───────── */
+
+  const handleLogin = async (identifier: string, password: string, remember: boolean) => {
+    const { user: profile, token } = await api.login(identifier, password, remember);
+    saveSession(token, "user", remember);
+    setNotice("");
+    await enterAsStudent(profile);
+  };
+
+  const handleRegister = async (data: RegisterData) => {
+    const { user: profile, token } = await api.register(data);
+    saveSession(token, "user", false);
+    setNotice("");
+    setUser(profile);
+    setResult(null);
+    setView("assessment");
+  };
+
+  const handleAdminLogin = async (username: string, password: string) => {
+    const { token } = await api.adminLogin(username, password);
+    saveSession(token, "admin", false);
+    setNotice("");
+    setView("admin");
+  };
+
+  const handleLogout = () => {
+    clearSession();
+    setNotice("");
+    goToLogin();
+  };
+
+  /* ───────── Asesmen selesai: hitung skor, tampilkan, simpan ke server ───────── */
+
+  const handleAssessmentComplete = async (answers: AssessmentAnswer[]) => {
     const dimensionScores = calculateDimensionScores(answers);
     const { persona } = determinePersona(dimensionScores);
     const dominantWeakness = identifyWeakestDimension(dimensionScores);
 
-    const newResult: AssessmentResult = {
+    // Tampilkan hasil langsung, tanpa menunggu server
+    const localResult: AssessmentResult = {
       id: createId(),
       timestamp: new Date().toISOString(),
       dimensionScores,
       persona,
       dominantWeakness,
     };
-
-    saveAssessmentResult(newResult);
-    setResult(newResult);
+    setResult(localResult);
     setView("dashboard");
+
+    try {
+      const { assessment } = await api.saveAssessment({
+        answers,
+        dimensionScores,
+        persona,
+        dominantWeakness,
+      });
+      setResult(assessment);
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) {
+        setNotice(translations[language].saveAssessmentFailed);
+      }
+    }
   };
 
   /* ───────── Render ───────── */
 
+  const noticeBanner = notice ? (
+    <div
+      role="status"
+      className="fixed inset-x-0 top-3 z-50 mx-auto flex w-[min(92vw,560px)] items-start justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 shadow-lg"
+    >
+      <span>{notice}</span>
+      <button
+        type="button"
+        onClick={() => setNotice("")}
+        className="shrink-0 font-semibold text-amber-800 hover:text-amber-950"
+      >
+        {copy.dismiss}
+      </button>
+    </div>
+  ) : null;
+
+  if (view === "loading") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
+        {copy.loadingSession}
+      </div>
+    );
+  }
+
   if (view === "admin") {
     return (
-      <AdminDashboardView
-        onLogout={handleLogout}
-        language={language}
-        onLanguageChange={setLanguage}
-      />
+      <>
+        {noticeBanner}
+        <AdminDashboardView
+          onLogout={handleLogout}
+          language={language}
+          onLanguageChange={setLanguage}
+        />
+      </>
     );
   }
 
   if (view === "auth" || !user) {
     return (
-      <AuthLayout language={language} onLanguageChange={setLanguage}>
-        {authMode === "login" ? (
-          <LoginForm
-            onLoginSuccess={handleLogin}
-            onSwitchToRegister={() => setAuthMode("register")}
-            onAdminLogin={handleAdminLogin}
-            language={language}
-          />
-        ) : (
-          <RegisterForm
-            onRegisterSuccess={handleRegister}
-            onSwitchToLogin={() => setAuthMode("login")}
-            language={language}
-          />
-        )}
-      </AuthLayout>
+      <>
+        {noticeBanner}
+        <AuthLayout language={language} onLanguageChange={setLanguage}>
+          {authMode === "login" && (
+            <LoginForm
+              onLoginSuccess={handleLogin}
+              onSwitchToRegister={() => setAuthMode("register")}
+              onAdminLogin={() => setAuthMode("admin")}
+              language={language}
+            />
+          )}
+          {authMode === "register" && (
+            <RegisterForm
+              onRegisterSuccess={handleRegister}
+              onSwitchToLogin={() => setAuthMode("login")}
+              language={language}
+            />
+          )}
+          {authMode === "admin" && (
+            <AdminLoginForm
+              onLoginSuccess={handleAdminLogin}
+              onBack={() => setAuthMode("login")}
+              language={language}
+            />
+          )}
+        </AuthLayout>
+      </>
     );
   }
 
   if (view === "dashboard" && result) {
     return (
-      <Dashboard
-        user={user}
-        result={result}
-        onNewAssessment={() => setView("assessment")}
-        onLogout={handleLogout}
-        language={language}
-        onLanguageChange={setLanguage}
-      />
+      <>
+        {noticeBanner}
+        <Dashboard
+          user={user}
+          result={result}
+          onNewAssessment={() => setView("assessment")}
+          onLogout={handleLogout}
+          language={language}
+          onLanguageChange={setLanguage}
+        />
+      </>
     );
   }
 
   return (
-    <AssessmentWizard
-      onComplete={handleAssessmentComplete}
-      // Batal hanya tersedia jika sudah ada hasil sebelumnya untuk dikembalikan
-      onCancel={result ? () => setView("dashboard") : undefined}
-      language={language}
-      onLanguageChange={setLanguage}
-    />
+    <>
+      {noticeBanner}
+      <AssessmentWizard
+        onComplete={handleAssessmentComplete}
+        // Batal hanya tersedia jika sudah ada hasil sebelumnya untuk dikembalikan
+        onCancel={result ? () => setView("dashboard") : undefined}
+        language={language}
+        onLanguageChange={setLanguage}
+      />
+    </>
   );
 }

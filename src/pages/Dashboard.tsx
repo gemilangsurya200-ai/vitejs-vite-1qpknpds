@@ -53,11 +53,11 @@ export default function Dashboard({
           <div className="flex items-center gap-2 sm:gap-4">
             <div className="hidden min-w-0 text-right sm:block">
               <p className="max-w-[200px] truncate text-sm font-semibold text-slate-800">
-                {user.email}
+                {user.email ?? user.studentNumber}
               </p>
               <p className="flex items-center justify-end gap-1 text-xs text-slate-500">
                 <GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />
-                {user.academicYear}
+                {user.academicLevel}
               </p>
             </div>
             <LanguageToggle language={language} onChange={onLanguageChange} />

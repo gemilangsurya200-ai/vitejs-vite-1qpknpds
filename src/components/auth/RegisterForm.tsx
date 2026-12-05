@@ -1,16 +1,18 @@
 import { useId, useState, type FormEvent } from "react";
 import { ArrowRight, Eye, EyeOff, GraduationCap, Lock, Mail, User } from "lucide-react";
 import { translations, type Language } from "../../data/translations";
+import { errorText } from "../../utils/api";
 
 export interface RegisterData {
   fullName: string;
-  email: string;
-  academicYear: string;
+  identifier: string; // isi kolom "Email / NIM"
+  academicLevel: string; // pilihan "Jenjang akademik"
   password: string;
 }
 
 interface RegisterFormProps {
-  onRegisterSuccess: (userData: RegisterData) => void;
+  /** Melempar error jika pendaftaran gagal; pesannya ditampilkan di form. */
+  onRegisterSuccess: (userData: RegisterData) => Promise<void>;
   onSwitchToLogin: () => void;
   language: Language;
 }
@@ -49,9 +51,11 @@ export default function RegisterForm({
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (submitting) return;
 
     if (!fullName.trim() || !email.trim() || !academicYear || !password) {
       setError(copy.completeFields);
@@ -63,12 +67,18 @@ export default function RegisterForm({
     }
 
     setError("");
-    onRegisterSuccess({
-      fullName: fullName.trim(),
-      email: email.trim(),
-      academicYear,
-      password,
-    });
+    setSubmitting(true);
+    try {
+      await onRegisterSuccess({
+        fullName: fullName.trim(),
+        identifier: email.trim(),
+        academicLevel: academicYear,
+        password,
+      });
+    } catch (err) {
+      setError(errorText(err, copy));
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -175,10 +185,13 @@ export default function RegisterForm({
 
         <button
           type="submit"
-          className="group flex w-full items-center justify-center gap-2 rounded-lg bg-brand-gradient px-4 py-3 text-sm font-semibold text-white shadow-md shadow-primary-600/25 transition hover:opacity-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 active:scale-[0.99]"
+          disabled={submitting}
+          className="group disabled:cursor-wait disabled:opacity-70 flex w-full items-center justify-center gap-2 rounded-lg bg-brand-gradient px-4 py-3 text-sm font-semibold text-white shadow-md shadow-primary-600/25 transition hover:opacity-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 active:scale-[0.99]"
         >
-          {copy.createAccountButton}
-          <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+          {submitting ? copy.pleaseWait : copy.createAccountButton}
+          {!submitting && (
+            <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+          )}
         </button>
       </form>
 

@@ -1,9 +1,10 @@
-/** Profil pengguna */
+/** Profil pengguna (mahasiswa), sama dengan data dari backend /api/auth/me */
 export interface UserProfile {
   id: string;
-  email: string;
-  academicYear: string; // contoh: "2024/2025" atau "Semester 3"
-  fullName?: string;
+  fullName: string;
+  email: string | null; // terisi jika mendaftar/menambahkan email
+  studentNumber: string | null; // NIM, terisi jika mendaftar dengan NIM
+  academicLevel: string; // contoh: "Semester 3–4"
 }
 
 export interface StudentAssessmentRecord {
