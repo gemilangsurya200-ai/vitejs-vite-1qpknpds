@@ -1,46 +1,59 @@
 import type {
   AssessmentResult,
   DimensionScores,
-  PersonaType,
   StudentAssessmentRecord,
   UserProfile,
 } from "../types";
+import {
+  getCurrentUser,
+  logout,
+} from "../services/authService";
+import {
+  getHistory,
+  getLatest,
+} from "../services/assessmentService";
 
-const KEY_SESSION = "aem:session";
+export const getAssessmentHistory = getHistory;
+export const getLatestAssessment = getLatest;
+
 const KEY_USERS = "aem:users";
+const KEY_SESSION = "aem:session";
 const keyHistory = (userId: string) => `aem:history:${userId}`;
-const MAX_HISTORY = 50;
 
-function read<T>(key: string, fallback: T): T {
+function clearLegacySession(): void {
   try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
+    localStorage.removeItem(KEY_SESSION);
   } catch {
-    return fallback;
+    // The API cookie remains the source of truth if browser storage is unavailable.
   }
 }
 
-function write(key: string, value: unknown): void {
+export async function getUser(): Promise<UserProfile | null> {
+  clearLegacySession();
+  return getCurrentUser();
+}
+
+export async function clearUser(): Promise<void> {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch (err) {
-    console.error(`[storage] gagal menyimpan "${key}"`, err);
+    await logout();
+  } finally {
+    clearLegacySession();
   }
 }
 
-function isUserProfile(v: unknown): v is UserProfile {
-  if (!v || typeof v !== "object") return false;
-  const u = v as Record<string, unknown>;
+function isUserProfile(value: unknown): value is UserProfile {
+  if (!value || typeof value !== "object") return false;
+  const user = value as Record<string, unknown>;
   return (
-    typeof u.id === "string" &&
-    typeof u.email === "string" &&
-    typeof u.academicYear === "string"
+    typeof user.id === "string" &&
+    typeof user.email === "string" &&
+    typeof user.academicYear === "string"
   );
 }
 
-function isAssessmentResult(v: unknown): v is AssessmentResult {
-  if (!v || typeof v !== "object") return false;
-  const result = v as Record<string, unknown>;
+function isAssessmentResult(value: unknown): value is AssessmentResult {
+  if (!value || typeof value !== "object") return false;
+  const result = value as Record<string, unknown>;
   const scores = result.dimensionScores as Partial<DimensionScores> | undefined;
   return (
     typeof result.id === "string" &&
@@ -54,66 +67,21 @@ function isAssessmentResult(v: unknown): v is AssessmentResult {
   );
 }
 
-/** ID deterministik dari email, agar riwayat tetap terhubung setelah logout/login. */
-export const buildUserId = (email: string): string =>
-  `user_${email.trim().toLowerCase()}`;
-
-/* ───────── User / session ───────── */
-
-export function saveUser(user: UserProfile): void {
-  write(KEY_SESSION, user);
-  const users = read<Record<string, UserProfile>>(KEY_USERS, {});
-  users[user.email.trim().toLowerCase()] = user;
-  write(KEY_USERS, users);
-}
-
-export function getUser(): UserProfile | null {
-  const user = read<unknown>(KEY_SESSION, null);
-  return isUserProfile(user) ? user : null;
-}
-
-/** Mengakhiri sesi. Profil terdaftar dan riwayat asesmen tetap tersimpan. */
-export function clearUser(): void {
+function readLegacyValue<T>(key: string, fallback: T): T {
   try {
-    localStorage.removeItem(KEY_SESSION);
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
   } catch {
-    /* abaikan */
+    return fallback;
   }
 }
 
-export function findUserByEmail(email: string): UserProfile | null {
-  const users = read<Record<string, unknown>>(KEY_USERS, {});
-  const found = users[email.trim().toLowerCase()];
-  return isUserProfile(found) ? found : null;
-}
-
-/* ───────── Assessment (dipisah per user yang sedang login) ───────── */
-
-export function saveAssessmentResult(result: AssessmentResult): void {
-  const user = getUser();
-  if (!user) return;
-  const history = getAssessmentHistory();
-  write(keyHistory(user.id), [...history, result].slice(-MAX_HISTORY));
-}
-
-export function getAssessmentHistory(): AssessmentResult[] {
-  const user = getUser();
-  if (!user) return [];
-  const history = read<unknown>(keyHistory(user.id), []);
-  return Array.isArray(history) ? (history as AssessmentResult[]) : [];
-}
-
-export function getLatestAssessment(): AssessmentResult | null {
-  const history = getAssessmentHistory();
-  return history.length ? history[history.length - 1] : null;
-}
-
-/** Returns the latest locally stored assessment for every registered student. */
+/** Keeps previously saved browser records visible in the existing admin view. */
 export function getAllStudentAssessmentRecords(): StudentAssessmentRecord[] {
-  const users = read<Record<string, unknown>>(KEY_USERS, {});
+  const users = readLegacyValue<Record<string, unknown>>(KEY_USERS, {});
   return Object.values(users).flatMap((value) => {
     if (!isUserProfile(value)) return [];
-    const history = read<unknown>(keyHistory(value.id), []);
+    const history = readLegacyValue<unknown>(keyHistory(value.id), []);
     if (!Array.isArray(history)) return [];
     const latest = [...history].reverse().find(isAssessmentResult);
     return latest ? [{ user: value, result: latest }] : [];

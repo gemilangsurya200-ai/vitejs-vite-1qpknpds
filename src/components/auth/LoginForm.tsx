@@ -3,7 +3,7 @@ import { ArrowRight, Eye, EyeOff, Lock, User } from "lucide-react";
 import { translations, type Language } from "../../data/translations";
 
 interface LoginFormProps {
-  onLoginSuccess: (email: string) => void;
+  onLoginSuccess: (identifier: string, password: string) => Promise<void>;
   onSwitchToRegister: () => void;
   onAdminLogin: () => void;
   language: Language;
@@ -24,15 +24,26 @@ export default function LoginForm({
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(false);
   const [error, setError] = useState("");
+  const [isLoading, setIsLoading] = useState(false);
 
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (isLoading) return;
     if (!identifier.trim() || !password) {
       setError(copy.signInError);
       return;
     }
     setError("");
-    onLoginSuccess(identifier.trim());
+    setIsLoading(true);
+    try {
+      await onLoginSuccess(identifier.trim(), password);
+    } catch (submitError) {
+      setError(
+        submitError instanceof Error ? submitError.message : copy.requestError
+      );
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   return (
@@ -117,9 +128,10 @@ export default function LoginForm({
 
         <button
           type="submit"
+          disabled={isLoading}
           className="group flex w-full items-center justify-center gap-2 rounded-lg bg-brand-gradient px-4 py-3 text-sm font-semibold text-white shadow-md shadow-primary-600/25 transition hover:opacity-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 active:scale-[0.99]"
         >
-          {copy.signIn}
+          {isLoading ? copy.signingIn : copy.signIn}
           <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
         </button>
       </form>

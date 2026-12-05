@@ -2,22 +2,38 @@ import { Router, Request, Response } from "express";
 import crypto from "crypto";
 import { readDb, writeDb } from "../data/store";
 import { requireAdmin } from "../middleware/auth";
+import { createAuthRateLimit } from "../middleware/rateLimit";
 import { Lang, Question } from "../types";
 
 const router = Router();
+const adminLoginRateLimit = createAuthRateLimit();
 
 function parseLang(raw?: unknown): Lang {
   return raw === "en" ? "en" : "id";
 }
 
 // POST /api/admin/login
-router.post("/login", (req: Request, res: Response) => {
+router.post("/login", adminLoginRateLimit, (req: Request, res: Response) => {
   const { username, password } = req.body || {};
   const validUser = process.env.ADMIN_USER || "admin";
-  const validPass = process.env.ADMIN_PASS || "admin123";
+  const validPass = process.env.ADMIN_PASS;
   const token = process.env.ADMIN_TOKEN || "ai-ethic-admin-secret-token";
 
-  if (username === validUser && password === validPass) {
+  if (!validPass) {
+    return res.status(500).json({
+      success: false,
+      message: "Admin authentication is not configured.",
+    });
+  }
+
+  const passwordMatches =
+    typeof password === "string" &&
+    crypto.timingSafeEqual(
+      crypto.createHash("sha256").update(password).digest(),
+      crypto.createHash("sha256").update(validPass).digest()
+    );
+
+  if (username === validUser && passwordMatches) {
     return res.json({
       success: true,
       token,

@@ -1,7 +1,16 @@
 import { Router, Request, Response } from "express";
 import crypto from "crypto";
 import { readDb, writeDb } from "../data/store";
-import { AnswerItem, AssessmentSubmission, Lang, LocalizedText } from "../types";
+import {
+  AssessmentSubmission,
+  DimensionKey,
+  Lang,
+  LocalizedText,
+} from "../types";
+import { AuthenticatedRequest, requireUser } from "../middleware/auth";
+import { calculateAssessmentResult } from "../utils/scoringEngine";
+import { assessmentRateLimit } from "../middleware/rateLimit";
+import { z } from "zod";
 
 const router = Router();
 
@@ -49,93 +58,132 @@ router.get("/questions", (req: Request, res: Response) => {
   });
 });
 
+const REQUIRED_QUESTION_IDS = ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8"] as const;
+const assessmentSubmissionSchema = z
+  .object({
+    lang: z.enum(["id", "en"]).optional(),
+    answers: z
+      .array(
+        z
+          .object({
+            questionId: z.enum(REQUIRED_QUESTION_IDS),
+            selectedValue: z.number().int().min(0).max(3),
+          })
+          .strict()
+      )
+      .length(REQUIRED_QUESTION_IDS.length)
+      .refine(
+        (answers) =>
+          new Set(answers.map((answer) => answer.questionId)).size ===
+          answers.length,
+        "Question IDs must not be duplicated."
+      ),
+  })
+  .strict();
+const DIMENSION_LABELS: Record<DimensionKey, LocalizedText> = {
+  frequency: { id: "Frekuensi", en: "Frequency" },
+  reliance: { id: "Porsi AI", en: "AI Contribution" },
+  transparency: { id: "Transparansi", en: "Transparency" },
+  ethics: { id: "Etika", en: "Ethics" },
+  autonomy: { id: "Kemandirian", en: "Autonomy" },
+};
+
 // POST /api/assessments
-router.post("/assessments", (req: Request, res: Response) => {
-  const lang = parseLang(req.body?.lang);
-  const answers = req.body?.answers as AnswerItem[] | undefined;
+router.post(
+  "/assessments",
+  assessmentRateLimit,
+  requireUser,
+  (req: Request, res: Response) => {
+    const parsedBody = assessmentSubmissionSchema.safeParse(req.body);
+    if (!parsedBody.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Jawaban asesmen tidak valid.",
+        errors: parsedBody.error.issues.map(({ path, message }) => ({
+          path,
+          message,
+        })),
+      });
+    }
 
-  if (!Array.isArray(answers) || answers.length === 0) {
-    return res.status(400).json({
-      success: false,
-      message: "Answers array is required",
-    });
-  }
+    const { answers } = parsedBody.data;
+    const lang = parsedBody.data.lang ?? "id";
+    const userId = (req as AuthenticatedRequest).user.id;
+    const id = `sub_${crypto.randomUUID().slice(0, 8)}`;
+    const createdAt = new Date().toISOString();
+    const result = calculateAssessmentResult(id, createdAt, answers);
+    const scoreValues = Object.values(result.dimensionScores);
+    const totalScore = scoreValues.reduce((sum, score) => sum + score, 0);
+    const maxScore = 500;
+    const percentage = Math.round((totalScore / 5) * 10) / 10;
+    const level = classifyScore(percentage);
+    const dimensionAverages = (
+      Object.keys(DIMENSION_LABELS) as DimensionKey[]
+    ).map((dimension) => ({
+      dimensionId: dimension,
+      dimension: DIMENSION_LABELS[dimension],
+      dimensionLabel: DIMENSION_LABELS[dimension][lang],
+      average: result.dimensionScores[dimension],
+    }));
 
-  const db = readDb();
-  const questionMap = new Map(db.questions.map((q) => [q.id, q]));
-
-  let totalScore = 0;
-  let maxScore = 0;
-
-  const dimensionTotals = new Map<
-    string,
-    { dimension: LocalizedText; sum: number; count: number }
-  >();
-
-  for (const item of answers) {
-    const q = questionMap.get(item.questionId);
-    if (!q) continue;
-
-    const clampedScore = Math.min(5, Math.max(1, Number(item.score) || 1));
-    const weightedScore = clampedScore * q.weight;
-    const weightedMax = 5 * q.weight;
-
-    totalScore += weightedScore;
-    maxScore += weightedMax;
-
-    const dimKey = q.dimension.en;
-    const current = dimensionTotals.get(dimKey) || {
-      dimension: q.dimension,
-      sum: 0,
-      count: 0,
+    const submission: AssessmentSubmission = {
+      id,
+      createdAt,
+      lang,
+      answers,
+      totalScore,
+      maxScore,
+      percentage,
+      level,
+      dimensionAverages,
+      userId,
+      result,
     };
-    current.sum += clampedScore;
-    current.count += 1;
-    dimensionTotals.set(dimKey, current);
-  }
 
-  if (maxScore === 0) {
-    return res.status(400).json({
-      success: false,
-      message: "No valid questionId matched in answers",
+    const db = readDb();
+    db.submissions.push(submission);
+    writeDb(db);
+
+    res.status(201).json({
+      success: true,
+      lang,
+      data: {
+        ...submission,
+        levelLabel: level[lang],
+      },
     });
   }
+);
 
-  const percentage = Math.round((totalScore / maxScore) * 1000) / 10;
-  const level = classifyScore(percentage);
+router.get(
+  "/assessments/history",
+  requireUser,
+  (req: Request, res: Response) => {
+    const userId = (req as AuthenticatedRequest).user.id;
+    const history = readDb()
+      .submissions.filter(
+        (submission) => submission.userId === userId && submission.result
+      )
+      .reverse()
+      .map((submission) => submission.result);
+    res.json({ success: true, data: history });
+  }
+);
 
-  const dimensionAverages = Array.from(dimensionTotals.entries()).map(
-    ([key, val], idx) => ({
-      dimensionId: `dim-${idx + 1}-${key.toLowerCase().replace(/\s+/g, "-")}`,
-      dimension: val.dimension,
-      dimensionLabel: val.dimension[lang],
-      average: Math.round((val.sum / val.count) * 100) / 100,
-    })
-  );
-
-  const submission: AssessmentSubmission = {
-    id: `sub_${crypto.randomUUID().slice(0, 8)}`,
-    createdAt: new Date().toISOString(),
-    lang,
-    answers,
-    totalScore,
-    maxScore,
-    percentage,
-    level,
-    dimensionAverages,
-  };
-
-  db.submissions.push(submission);
-  writeDb(db);
-
-  res.status(201).json({
-    success: true,
-    lang,
-    data: {
-      ...submission,
-      levelLabel: level[lang],
-    },
-  });
-});
+router.get(
+  "/assessments/latest",
+  requireUser,
+  (req: Request, res: Response) => {
+    const userId = (req as AuthenticatedRequest).user.id;
+    const latest = readDb().submissions
+      .slice()
+      .reverse()
+      .find(
+        (submission) =>
+          submission.userId === userId && submission.result !== undefined
+      );
+    res.json({ success: true, data: latest?.result ?? null });
+  }
+);
 
 export default router;
