@@ -1,4 +1,5 @@
 import { query } from "./database";
+import { seedDefaultQuestions } from "./questions.repo";
 
 /**
  * Migrasi skema database.
@@ -13,6 +14,7 @@ import { query } from "./database";
 interface Migration {
   id: string;
   statements: string[];
+  run?: () => Promise<void>;
 }
 
 export const MIGRATIONS: Migration[] = [
@@ -57,6 +59,52 @@ export const MIGRATIONS: Migration[] = [
       `CREATE UNIQUE INDEX IF NOT EXISTS admins_email_key ON admins (email) WHERE email IS NOT NULL`,
     ],
   },
+  {
+    id: "002_rate_limits",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS rate_limits (
+         key          TEXT PRIMARY KEY,
+         window_start TIMESTAMPTZ NOT NULL,
+         count        INTEGER NOT NULL CHECK (count >= 0)
+       )`,
+      `CREATE INDEX IF NOT EXISTS rate_limits_window_start_idx
+         ON rate_limits (window_start)`,
+    ],
+  },
+  {
+    id: "003_assessments_and_questions",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS questions (
+         id            TEXT PRIMARY KEY,
+         dimension_id  TEXT NOT NULL,
+         dimension_en  TEXT NOT NULL,
+         prompt_id     TEXT NOT NULL,
+         prompt_en     TEXT NOT NULL,
+         weight        INTEGER NOT NULL CHECK (weight BETWEEN 1 AND 5)
+       )`,
+      `CREATE TABLE IF NOT EXISTS assessment_submissions (
+         id                TEXT PRIMARY KEY,
+         user_id           UUID REFERENCES users(id) ON DELETE SET NULL,
+         lang              TEXT NOT NULL CHECK (lang IN ('id', 'en')),
+         answers           JSONB NOT NULL,
+         dimension_scores  JSONB NOT NULL,
+         persona           TEXT NOT NULL,
+         dominant_weakness TEXT NOT NULL,
+         created_at        TIMESTAMPTZ NOT NULL
+       )`,
+      `CREATE INDEX IF NOT EXISTS assessment_submissions_user_created_idx
+         ON assessment_submissions (user_id, created_at DESC)`,
+      `CREATE TABLE IF NOT EXISTS legacy_imports (
+         source      TEXT PRIMARY KEY,
+         imported_at TIMESTAMPTZ NOT NULL DEFAULT now()
+       )`,
+    ],
+  },
+  {
+    id: "004_seed_default_questions",
+    statements: [],
+    run: seedDefaultQuestions,
+  },
 ];
 
 /** Id migrasi dari versi rancangan awal (dengan tanggal lahir dll.) yang sudah tidak dipakai. */
@@ -88,7 +136,11 @@ export async function runMigrations(log: (msg: string) => void = console.log): P
     for (const statement of migration.statements) {
       await query(statement);
     }
-    await query("INSERT INTO schema_migrations (id) VALUES ($1)", [migration.id]);
+    await migration.run?.();
+    await query(
+      "INSERT INTO schema_migrations (id) VALUES ($1) ON CONFLICT (id) DO NOTHING",
+      [migration.id]
+    );
     newlyApplied.push(migration.id);
     log(`[db] Migrasi dijalankan: ${migration.id}`);
   }

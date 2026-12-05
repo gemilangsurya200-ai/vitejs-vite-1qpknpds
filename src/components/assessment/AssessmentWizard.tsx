@@ -8,7 +8,7 @@ import ProgressBar from "./ProgressBar";
 import QuestionItem from "./QuestionItem";
 
 interface AssessmentWizardProps {
-  onComplete: (answers: AssessmentAnswer[]) => void;
+  onComplete: (answers: AssessmentAnswer[]) => Promise<void>;
   onCancel?: () => void;
   language: Language;
   onLanguageChange: (language: Language) => void;
@@ -35,6 +35,8 @@ export default function AssessmentWizard({
   const copy = translations[language];
   const [stepIndex, setStepIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState("");
 
   const step = STEPS[stepIndex];
   const isLastStep = stepIndex === STEPS.length - 1;
@@ -57,8 +59,8 @@ export default function AssessmentWizard({
     setStepIndex((i) => i - 1);
   };
 
-  const handleNext = () => {
-    if (!isStepComplete) return;
+  const handleNext = async () => {
+    if (!isStepComplete || isSubmitting) return;
 
     if (!isLastStep) {
       setStepIndex((i) => i + 1);
@@ -69,7 +71,17 @@ export default function AssessmentWizard({
       (q) => answers[q.id] !== undefined
     ).map((q) => ({ questionId: q.id, selectedValue: answers[q.id] }));
 
-    onComplete(result);
+    setSubmitError("");
+    setIsSubmitting(true);
+    try {
+      await onComplete(result);
+    } catch (error) {
+      setSubmitError(
+        error instanceof Error ? error.message : copy.requestError
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const backDisabled = stepIndex === 0 && !onCancel;
@@ -103,7 +115,7 @@ export default function AssessmentWizard({
             <button
               type="button"
               onClick={handleBack}
-              disabled={backDisabled}
+              disabled={backDisabled || isSubmitting}
               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <ArrowLeft className="h-4 w-4" />
@@ -113,12 +125,12 @@ export default function AssessmentWizard({
             <button
               type="button"
               onClick={handleNext}
-              disabled={!isStepComplete}
+              disabled={!isStepComplete || isSubmitting}
               className="group inline-flex items-center gap-2 rounded-lg bg-brand-gradient px-5 py-2.5 text-sm font-semibold text-white shadow-md shadow-primary-600/25 transition hover:opacity-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
             >
               {isLastStep ? (
                 <>
-                  {copy.seeResults}
+                  {isSubmitting ? copy.submittingAssessment : copy.seeResults}
                   <BarChart3 className="h-4 w-4" />
                 </>
               ) : (
@@ -129,6 +141,11 @@ export default function AssessmentWizard({
               )}
             </button>
           </div>
+          {submitError && (
+            <p role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">
+              {submitError}
+            </p>
+          )}
         </div>
 
         {!isStepComplete && (
