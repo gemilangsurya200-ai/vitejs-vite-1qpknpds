@@ -26,3 +26,5 @@ dist-ssr
 # Rahasia (connection string database, password admin)
 .env
 backend/.env
+backend/data/
+tsconfig.tsbuildinfo

@@ -4,6 +4,7 @@ import { DatabaseSchema, Question } from "../types";
 
 const DATA_DIR = path.resolve(__dirname, "../../data");
 const DB_FILE = path.join(DATA_DIR, "db.json");
+const TEMP_FILE = `${DB_FILE}.tmp`;
 
 const INITIAL_QUESTIONS: Question[] = [
   {
@@ -66,7 +67,7 @@ function ensureDb(): DatabaseSchema {
       questions: INITIAL_QUESTIONS,
       submissions: [],
     };
-    fs.writeFileSync(DB_FILE, JSON.stringify(initialData, null, 2), "utf-8");
+    writeDb(initialData);
     return initialData;
   }
 
@@ -82,7 +83,8 @@ export function writeDb(data: DatabaseSchema): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
-  fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2), "utf-8");
+  fs.writeFileSync(TEMP_FILE, JSON.stringify(data, null, 2), "utf-8");
+  fs.renameSync(TEMP_FILE, DB_FILE);
 }
 
 export function getQuestions(): Question[] {

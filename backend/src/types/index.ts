@@ -17,11 +17,39 @@ export interface AnswerItem {
   score: number; // 1 - 5
 }
 
+export type DimensionKey =
+  | "frequency"
+  | "reliance"
+  | "transparency"
+  | "ethics"
+  | "autonomy";
+
+export type DimensionScores = Record<DimensionKey, number>;
+
+export type PersonaType =
+  | "Strategic Co-Pilot"
+  | "Ethical Pragmatist"
+  | "Vulnerable Dependent"
+  | "High-Risk Shortcutter";
+
+export interface AssessmentAnswer {
+  questionId: string;
+  selectedValue: number;
+}
+
+export interface AssessmentResult {
+  id: string;
+  timestamp: string;
+  dimensionScores: Record<DimensionKey, number>;
+  persona: PersonaType;
+  dominantWeakness: DimensionKey;
+}
+
 export interface AssessmentSubmission {
   id: string;
   createdAt: string;
   lang: Lang;
-  answers: AnswerItem[];
+  answers: Array<AnswerItem | AssessmentAnswer>;
   totalScore: number;
   maxScore: number;
   percentage: number;
@@ -31,6 +59,8 @@ export interface AssessmentSubmission {
     dimension: LocalizedText;
     average: number;
   }[];
+  userId?: string;
+  result?: AssessmentResult;
 }
 
 export interface DatabaseSchema {

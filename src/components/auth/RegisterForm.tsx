@@ -10,7 +10,7 @@ export interface RegisterData {
 }
 
 interface RegisterFormProps {
-  onRegisterSuccess: (userData: RegisterData) => void;
+  onRegisterSuccess: (userData: RegisterData) => Promise<void>;
   onSwitchToLogin: () => void;
   language: Language;
 }
@@ -49,9 +49,11 @@ export default function RegisterForm({
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
+  const [isLoading, setIsLoading] = useState(false);
 
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (isLoading) return;
 
     if (!fullName.trim() || !email.trim() || !academicYear || !password) {
       setError(copy.completeFields);
@@ -63,12 +65,21 @@ export default function RegisterForm({
     }
 
     setError("");
-    onRegisterSuccess({
-      fullName: fullName.trim(),
-      email: email.trim(),
-      academicYear,
-      password,
-    });
+    setIsLoading(true);
+    try {
+      await onRegisterSuccess({
+        fullName: fullName.trim(),
+        email: email.trim(),
+        academicYear,
+        password,
+      });
+    } catch (submitError) {
+      setError(
+        submitError instanceof Error ? submitError.message : copy.requestError
+      );
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   return (
@@ -175,9 +186,10 @@ export default function RegisterForm({
 
         <button
           type="submit"
+          disabled={isLoading}
           className="group flex w-full items-center justify-center gap-2 rounded-lg bg-brand-gradient px-4 py-3 text-sm font-semibold text-white shadow-md shadow-primary-600/25 transition hover:opacity-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 active:scale-[0.99]"
         >
-          {copy.createAccountButton}
+          {isLoading ? copy.creatingAccount : copy.createAccountButton}
           <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
         </button>
       </form>
