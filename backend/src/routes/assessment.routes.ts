@@ -1,6 +1,11 @@
 import { Router, Request, Response } from "express";
 import crypto from "crypto";
-import { readDb, writeDb } from "../data/store";
+import {
+  createSubmission,
+  findLatestUserAssessment,
+  listUserAssessmentHistory,
+} from "../db/assessments.repo";
+import { listQuestions } from "../db/questions.repo";
 import {
   AssessmentSubmission,
   DimensionKey,
@@ -38,24 +43,27 @@ function classifyScore(percentage: number): LocalizedText {
 }
 
 // GET /api/questions?lang=id|en
-router.get("/questions", (req: Request, res: Response) => {
+router.get("/questions", async (req: Request, res: Response) => {
   const lang = parseLang(req.query.lang);
-  const db = readDb();
+  try {
+    const questions = await listQuestions();
+    const formatted = questions.map((question) => ({
+      id: question.id,
+      dimension: question.dimension[lang],
+      dimensionRaw: question.dimension,
+      prompt: question.prompt[lang],
+      promptRaw: question.prompt,
+      weight: question.weight,
+    }));
 
-  const formatted = db.questions.map((q) => ({
-    id: q.id,
-    dimension: q.dimension[lang],
-    dimensionRaw: q.dimension,
-    prompt: q.prompt[lang],
-    promptRaw: q.prompt,
-    weight: q.weight,
-  }));
-
-  res.json({
-    success: true,
-    lang,
-    data: formatted,
-  });
+    res.json({ success: true, lang, data: formatted });
+  } catch (error) {
+    console.error("[assessment] Gagal memuat pertanyaan:", error);
+    res.status(500).json({
+      success: false,
+      message: "Gagal memuat pertanyaan.",
+    });
+  }
 });
 
 const REQUIRED_QUESTION_IDS = ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8"] as const;
@@ -93,7 +101,7 @@ router.post(
   "/assessments",
   assessmentRateLimit,
   requireUser,
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     const parsedBody = assessmentSubmissionSchema.safeParse(req.body);
     if (!parsedBody.success) {
       return res.status(400).json({
@@ -140,49 +148,59 @@ router.post(
       result,
     };
 
-    const db = readDb();
-    db.submissions.push(submission);
-    writeDb(db);
-
-    res.status(201).json({
-      success: true,
-      lang,
-      data: {
-        ...submission,
-        levelLabel: level[lang],
-      },
-    });
+    try {
+      await createSubmission(submission);
+      res.status(201).json({
+        success: true,
+        lang,
+        data: {
+          ...submission,
+          levelLabel: level[lang],
+        },
+      });
+    } catch (error) {
+      console.error("[assessment] Gagal menyimpan submission:", error);
+      res.status(500).json({
+        success: false,
+        message: "Gagal menyimpan hasil asesmen.",
+      });
+    }
   }
 );
 
 router.get(
   "/assessments/history",
   requireUser,
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     const userId = (req as AuthenticatedRequest).user.id;
-    const history = readDb()
-      .submissions.filter(
-        (submission) => submission.userId === userId && submission.result
-      )
-      .reverse()
-      .map((submission) => submission.result);
-    res.json({ success: true, data: history });
+    try {
+      const history = await listUserAssessmentHistory(userId);
+      res.json({ success: true, data: history });
+    } catch (error) {
+      console.error("[assessment] Gagal memuat riwayat:", error);
+      res.status(500).json({
+        success: false,
+        message: "Gagal memuat riwayat asesmen.",
+      });
+    }
   }
 );
 
 router.get(
   "/assessments/latest",
   requireUser,
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     const userId = (req as AuthenticatedRequest).user.id;
-    const latest = readDb().submissions
-      .slice()
-      .reverse()
-      .find(
-        (submission) =>
-          submission.userId === userId && submission.result !== undefined
-      );
-    res.json({ success: true, data: latest?.result ?? null });
+    try {
+      const latest = await findLatestUserAssessment(userId);
+      res.json({ success: true, data: latest });
+    } catch (error) {
+      console.error("[assessment] Gagal memuat hasil terbaru:", error);
+      res.status(500).json({
+        success: false,
+        message: "Gagal memuat hasil asesmen terbaru.",
+      });
+    }
   }
 );
 

@@ -14,8 +14,8 @@ import {
 import { createAuthRateLimit } from "../middleware/rateLimit";
 
 const router = Router();
-const registerRateLimit = createAuthRateLimit();
-const loginRateLimit = createAuthRateLimit();
+const registerRateLimit = createAuthRateLimit("register");
+const loginRateLimit = createAuthRateLimit("login");
 
 function toProfile(user: NonNullable<Awaited<ReturnType<typeof findUserById>>>) {
   return {

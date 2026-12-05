@@ -62,8 +62,3 @@ export interface AssessmentSubmission {
   userId?: string;
   result?: AssessmentResult;
 }
-
-export interface DatabaseSchema {
-  questions: Question[];
-  submissions: AssessmentSubmission[];
-}

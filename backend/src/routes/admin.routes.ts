@@ -1,12 +1,21 @@
 import { Router, Request, Response } from "express";
 import crypto from "crypto";
-import { readDb, writeDb } from "../data/store";
+import {
+  getLocalizedDimensionAverages,
+  getSubmissionStats,
+  listRecentSubmissions,
+} from "../db/assessments.repo";
+import {
+  createQuestion as insertQuestion,
+  deleteQuestion as removeQuestion,
+  listQuestions,
+} from "../db/questions.repo";
 import { requireAdmin } from "../middleware/auth";
 import { createAuthRateLimit } from "../middleware/rateLimit";
 import { Lang, Question } from "../types";
 
 const router = Router();
-const adminLoginRateLimit = createAuthRateLimit();
+const adminLoginRateLimit = createAuthRateLimit("admin-login");
 
 function parseLang(raw?: unknown): Lang {
   return raw === "en" ? "en" : "id";
@@ -48,67 +57,63 @@ router.post("/login", adminLoginRateLimit, (req: Request, res: Response) => {
 });
 
 // GET /api/admin/overview?lang=id|en
-router.get("/overview", requireAdmin, (req: Request, res: Response) => {
+router.get("/overview", requireAdmin, async (req: Request, res: Response) => {
   const lang = parseLang(req.query.lang);
-  const db = readDb();
+  try {
+    const [stats, questions, chartByDimension, recentSubmissions] =
+      await Promise.all([
+        getSubmissionStats(),
+        listQuestions(),
+        getLocalizedDimensionAverages(lang),
+        listRecentSubmissions(10),
+      ]);
 
-  const totalSubmissions = db.submissions.length;
-  const avgPercentage =
-    totalSubmissions > 0
-      ? Math.round(
-          (db.submissions.reduce((acc, s) => acc + s.percentage, 0) /
-            totalSubmissions) *
-            10
-        ) / 10
-      : 0;
-
-  const dimensionAgg = new Map<
-    string,
-    { label: string; sum: number; count: number }
-  >();
-
-  for (const sub of db.submissions) {
-    for (const dim of sub.dimensionAverages) {
-      const label = dim.dimension[lang];
-      const existing = dimensionAgg.get(label) || { label, sum: 0, count: 0 };
-      existing.sum += dim.average;
-      existing.count += 1;
-      dimensionAgg.set(label, existing);
-    }
+    res.json({
+      success: true,
+      lang,
+      data: {
+        totalSubmissions: stats.totalSubmissions,
+        totalQuestions: questions.length,
+        averagePercentage: Math.round(stats.averagePercentage * 10) / 10,
+        chartByDimension: chartByDimension.map(({ dimension, averageScore }) => ({
+          dimension,
+          averageScore: Math.round(averageScore * 100) / 100,
+        })),
+        recentSubmissions,
+      },
+    });
+  } catch (error) {
+    console.error("[admin] Gagal memuat overview:", error);
+    res.status(500).json({
+      success: false,
+      message: "Gagal memuat ringkasan admin.",
+    });
   }
-
-  const chartByDimension = Array.from(dimensionAgg.values()).map((item) => ({
-    dimension: item.label,
-    averageScore: Math.round((item.sum / item.count) * 100) / 100,
-  }));
-
-  res.json({
-    success: true,
-    lang,
-    data: {
-      totalSubmissions,
-      totalQuestions: db.questions.length,
-      averagePercentage: avgPercentage,
-      chartByDimension,
-      recentSubmissions: db.submissions.slice(-10).reverse(),
-    },
-  });
 });
 
 // GET /api/admin/questions
-router.get("/questions", requireAdmin, (_req: Request, res: Response) => {
-  const db = readDb();
-  res.json({
-    success: true,
-    data: db.questions,
-  });
+router.get("/questions", requireAdmin, async (_req: Request, res: Response) => {
+  try {
+    res.json({ success: true, data: await listQuestions() });
+  } catch (error) {
+    console.error("[admin] Gagal memuat pertanyaan:", error);
+    res.status(500).json({
+      success: false,
+      message: "Gagal memuat pertanyaan.",
+    });
+  }
 });
 
 // POST /api/admin/questions
-router.post("/questions", requireAdmin, (req: Request, res: Response) => {
+router.post("/questions", requireAdmin, async (req: Request, res: Response) => {
   const { dimensionId, dimensionEn, promptId, promptEn, weight } = req.body || {};
 
-  if (!promptId || !promptEn) {
+  if (
+    typeof promptId !== "string" ||
+    !promptId ||
+    typeof promptEn !== "string" ||
+    !promptEn
+  ) {
     return res.status(400).json({
       success: false,
       message: "promptId and promptEn are required",
@@ -118,8 +123,8 @@ router.post("/questions", requireAdmin, (req: Request, res: Response) => {
   const newQuestion: Question = {
     id: `q_${crypto.randomUUID().slice(0, 6)}`,
     dimension: {
-      id: dimensionId || "Etika Umum",
-      en: dimensionEn || "General Ethics",
+      id: typeof dimensionId === "string" ? dimensionId : "Etika Umum",
+      en: typeof dimensionEn === "string" ? dimensionEn : "General Ethics",
     },
     prompt: {
       id: promptId,
@@ -128,36 +133,40 @@ router.post("/questions", requireAdmin, (req: Request, res: Response) => {
     weight: Math.min(5, Math.max(1, Number(weight) || 1)),
   };
 
-  const db = readDb();
-  db.questions.push(newQuestion);
-  writeDb(db);
-
-  res.status(201).json({
-    success: true,
-    data: newQuestion,
-  });
+  try {
+    const question = await insertQuestion(newQuestion);
+    res.status(201).json({ success: true, data: question });
+  } catch (error) {
+    console.error("[admin] Gagal menyimpan pertanyaan:", error);
+    res.status(500).json({
+      success: false,
+      message: "Gagal menyimpan pertanyaan.",
+    });
+  }
 });
 
 // DELETE /api/admin/questions/:id
-router.delete("/questions/:id", requireAdmin, (req: Request, res: Response) => {
+router.delete("/questions/:id", requireAdmin, async (req: Request, res: Response) => {
   const { id } = req.params;
-  const db = readDb();
-  const nextQuestions = db.questions.filter((q) => q.id !== id);
+  try {
+    if (!(await removeQuestion(id))) {
+      return res.status(404).json({
+        success: false,
+        message: "Question not found",
+      });
+    }
 
-  if (nextQuestions.length === db.questions.length) {
-    return res.status(404).json({
+    return res.json({
+      success: true,
+      message: "Question deleted",
+    });
+  } catch (error) {
+    console.error("[admin] Gagal menghapus pertanyaan:", error);
+    return res.status(500).json({
       success: false,
-      message: "Question not found",
+      message: "Gagal menghapus pertanyaan.",
     });
   }
-
-  db.questions = nextQuestions;
-  writeDb(db);
-
-  res.json({
-    success: true,
-    message: "Question deleted",
-  });
 });
 
 export default router;

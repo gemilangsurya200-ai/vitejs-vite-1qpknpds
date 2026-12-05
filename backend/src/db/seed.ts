@@ -1,5 +1,5 @@
 import { countActiveAdmins, createAdmin } from "./admins.repo";
-import { MIN_PASSWORD_LENGTH } from "./password";
+import { ConflictError, MIN_PASSWORD_LENGTH } from "./password";
 
 /**
  * Membuat akun admin pertama jika belum ada admin aktif.
@@ -19,6 +19,11 @@ export async function seedDefaultAdmin(): Promise<void> {
     );
   }
 
-  await createAdmin({ username, password, fullName });
-  console.log(`[db] Admin pertama dibuat: username "${username.toLowerCase()}".`);
+  try {
+    await createAdmin({ username, password, fullName });
+    console.log(`[db] Admin pertama dibuat: username "${username.toLowerCase()}".`);
+  } catch (error) {
+    if (error instanceof ConflictError && (await countActiveAdmins()) > 0) return;
+    throw error;
+  }
 }
