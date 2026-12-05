@@ -24,6 +24,18 @@ export function createApp() {
   app.use(cors({ origin: allowedOrigins }));
   app.use(express.json({ limit: "100kb" }));
 
+  // Halaman depan backend: backend hanya berisi API, tampilan aplikasinya ada di frontend
+  app.get("/", (_req, res) => {
+    res
+      .type("text/plain")
+      .send(
+        "AI Ethic Meter API berjalan.\n\n" +
+          "Ini server backend (hanya API), bukan tampilan aplikasi.\n" +
+          "Buka frontend di port 5173 (npm run dev) untuk memakai aplikasinya.\n" +
+          "Cek status API: /api/health"
+      );
+  });
+
   app.get("/api/health", (_req, res) => {
     res.json({ status: "ok", service: "ai-ethic-meter-backend" });
   });
