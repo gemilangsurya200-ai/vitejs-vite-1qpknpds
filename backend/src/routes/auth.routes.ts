@@ -59,7 +59,7 @@ router.post(
     }
 
     const result = await authenticateUser(identifier, password);
-    if (!result.ok) {
+    if ("reason" in result) {
       if (result.reason === "disabled") {
         throw new HttpError(403, "ACCOUNT_DISABLED", "Akun Anda dinonaktifkan. Hubungi admin.");
       }
