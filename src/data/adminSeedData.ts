@@ -38,9 +38,10 @@ export const ADMIN_SEED_RECORDS: StudentAssessmentRecord[] = firstNames.map(
     return {
       user: {
         id: `seed_student_${index + 1}`,
-        email: `240${String(index + 1).padStart(3, "0")}@example.edu`,
-        academicYear: "Semester 5–6",
         fullName,
+        email: null,
+        studentNumber: `240${String(index + 1).padStart(3, "0")}`,
+        academicLevel: "Semester 5–6",
       },
       result: {
         id: `seed_assessment_${index + 1}`,
