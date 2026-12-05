@@ -1,147 +1,117 @@
-import { Router, Request, Response } from "express";
-import crypto from "crypto";
-import { readDb, writeDb } from "../data/store";
+import { Router } from "express";
+import { TOKEN_TTL_SECONDS, signToken } from "../auth/token";
+import {
+  authenticateAdmin,
+  deleteUser,
+  listLatestAssessmentPerStudent,
+  listUsers,
+  setUserDisabled,
+  type UserStatus,
+} from "../db";
+import { HttpError, asyncHandler } from "../http";
 import { requireAdmin } from "../middleware/auth";
-import { Lang, Question } from "../types";
+import { clearLoginFailures, loginBlockedFor, recordLoginFailure } from "../middleware/rateLimit";
 
+/**
+ * Dosen / Admin — dipasang di /api/admin
+ *
+ *   POST   /api/admin/login        login admin (username + kata sandi dari tabel admins)
+ *   GET    /api/admin/me           data admin yang sedang login
+ *   GET    /api/admin/students     asesmen terakhir setiap mahasiswa (untuk dashboard)
+ *   GET    /api/admin/users        daftar akun mahasiswa (?search=&status=&limit=&offset=)
+ *   PATCH  /api/admin/users/:id    { disabled: true|false } nonaktifkan / aktifkan akun
+ *   DELETE /api/admin/users/:id    hapus akun beserta semua hasil asesmennya
+ */
 const router = Router();
 
-function parseLang(raw?: unknown): Lang {
-  return raw === "en" ? "en" : "id";
-}
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// POST /api/admin/login
-router.post("/login", (req: Request, res: Response) => {
-  const { username, password } = req.body || {};
-  const validUser = process.env.ADMIN_USER || "admin";
-  const validPass = process.env.ADMIN_PASS || "admin123";
-  const token = process.env.ADMIN_TOKEN || "ai-ethic-admin-secret-token";
-
-  if (username === validUser && password === validPass) {
-    return res.json({
-      success: true,
-      token,
-      admin: { username: validUser, role: "admin" },
-    });
-  }
-
-  return res.status(401).json({
-    success: false,
-    message: "Invalid admin credentials",
-  });
-});
-
-// GET /api/admin/overview?lang=id|en
-router.get("/overview", requireAdmin, (req: Request, res: Response) => {
-  const lang = parseLang(req.query.lang);
-  const db = readDb();
-
-  const totalSubmissions = db.submissions.length;
-  const avgPercentage =
-    totalSubmissions > 0
-      ? Math.round(
-          (db.submissions.reduce((acc, s) => acc + s.percentage, 0) /
-            totalSubmissions) *
-            10
-        ) / 10
-      : 0;
-
-  const dimensionAgg = new Map<
-    string,
-    { label: string; sum: number; count: number }
-  >();
-
-  for (const sub of db.submissions) {
-    for (const dim of sub.dimensionAverages) {
-      const label = dim.dimension[lang];
-      const existing = dimensionAgg.get(label) || { label, sum: 0, count: 0 };
-      existing.sum += dim.average;
-      existing.count += 1;
-      dimensionAgg.set(label, existing);
+// POST /api/admin/login  { username, password }
+router.post(
+  "/login",
+  asyncHandler(async (req, res) => {
+    const { username, password } = req.body ?? {};
+    if (typeof username !== "string" || !username.trim() || typeof password !== "string" || !password) {
+      throw new HttpError(400, "VALIDATION", "Masukkan username dan kata sandi admin.");
     }
-  }
 
-  const chartByDimension = Array.from(dimensionAgg.values()).map((item) => ({
-    dimension: item.label,
-    averageScore: Math.round((item.sum / item.count) * 100) / 100,
-  }));
+    const key = `admin:${username}`;
+    const waitSeconds = loginBlockedFor(req.ip, key);
+    if (waitSeconds > 0) {
+      throw new HttpError(
+        429,
+        "TOO_MANY_ATTEMPTS",
+        `Terlalu banyak percobaan gagal. Coba lagi dalam ${Math.ceil(waitSeconds / 60)} menit.`
+      );
+    }
 
-  res.json({
-    success: true,
-    lang,
-    data: {
-      totalSubmissions,
-      totalQuestions: db.questions.length,
-      averagePercentage: avgPercentage,
-      chartByDimension,
-      recentSubmissions: db.submissions.slice(-10).reverse(),
-    },
-  });
+    const admin = await authenticateAdmin(username, password);
+    if (!admin) {
+      recordLoginFailure(req.ip, key);
+      throw new HttpError(401, "INVALID_CREDENTIALS", "Username atau kata sandi admin salah.");
+    }
+
+    clearLoginFailures(req.ip, key);
+    res.json({ success: true, admin, token: signToken(admin.id, "admin", TOKEN_TTL_SECONDS.admin) });
+  })
+);
+
+// Semua route di bawah ini wajib login admin
+router.use(requireAdmin);
+
+// GET /api/admin/me
+router.get("/me", (req, res) => {
+  res.json({ success: true, admin: req.admin });
 });
 
-// GET /api/admin/questions
-router.get("/questions", requireAdmin, (_req: Request, res: Response) => {
-  const db = readDb();
-  res.json({
-    success: true,
-    data: db.questions,
-  });
-});
+// GET /api/admin/students
+router.get(
+  "/students",
+  asyncHandler(async (_req, res) => {
+    res.json({ success: true, records: await listLatestAssessmentPerStudent() });
+  })
+);
 
-// POST /api/admin/questions
-router.post("/questions", requireAdmin, (req: Request, res: Response) => {
-  const { dimensionId, dimensionEn, promptId, promptEn, weight } = req.body || {};
-
-  if (!promptId || !promptEn) {
-    return res.status(400).json({
-      success: false,
-      message: "promptId and promptEn are required",
+// GET /api/admin/users?search=&status=&limit=&offset=
+router.get(
+  "/users",
+  asyncHandler(async (req, res) => {
+    const status = req.query.status === "active" || req.query.status === "disabled"
+      ? (req.query.status as UserStatus)
+      : undefined;
+    const result = await listUsers({
+      search: typeof req.query.search === "string" ? req.query.search : undefined,
+      status,
+      limit: Number(req.query.limit) || undefined,
+      offset: Number(req.query.offset) || undefined,
     });
-  }
+    res.json({ success: true, ...result });
+  })
+);
 
-  const newQuestion: Question = {
-    id: `q_${crypto.randomUUID().slice(0, 6)}`,
-    dimension: {
-      id: dimensionId || "Etika Umum",
-      en: dimensionEn || "General Ethics",
-    },
-    prompt: {
-      id: promptId,
-      en: promptEn,
-    },
-    weight: Math.min(5, Math.max(1, Number(weight) || 1)),
-  };
+// PATCH /api/admin/users/:id  { disabled: boolean }
+router.patch(
+  "/users/:id",
+  asyncHandler(async (req, res) => {
+    if (!UUID_RE.test(req.params.id)) throw new HttpError(404, "NOT_FOUND", "Pengguna tidak ditemukan.");
+    if (typeof req.body?.disabled !== "boolean") {
+      throw new HttpError(400, "VALIDATION", "Kirim { disabled: true } atau { disabled: false }.");
+    }
+    const user = await setUserDisabled(req.params.id, req.body.disabled);
+    if (!user) throw new HttpError(404, "NOT_FOUND", "Pengguna tidak ditemukan.");
+    res.json({ success: true, user });
+  })
+);
 
-  const db = readDb();
-  db.questions.push(newQuestion);
-  writeDb(db);
-
-  res.status(201).json({
-    success: true,
-    data: newQuestion,
-  });
-});
-
-// DELETE /api/admin/questions/:id
-router.delete("/questions/:id", requireAdmin, (req: Request, res: Response) => {
-  const { id } = req.params;
-  const db = readDb();
-  const nextQuestions = db.questions.filter((q) => q.id !== id);
-
-  if (nextQuestions.length === db.questions.length) {
-    return res.status(404).json({
-      success: false,
-      message: "Question not found",
-    });
-  }
-
-  db.questions = nextQuestions;
-  writeDb(db);
-
-  res.json({
-    success: true,
-    message: "Question deleted",
-  });
-});
+// DELETE /api/admin/users/:id
+router.delete(
+  "/users/:id",
+  asyncHandler(async (req, res) => {
+    if (!UUID_RE.test(req.params.id) || !(await deleteUser(req.params.id))) {
+      throw new HttpError(404, "NOT_FOUND", "Pengguna tidak ditemukan.");
+    }
+    res.json({ success: true });
+  })
+);
 
 export default router;

@@ -57,6 +57,25 @@ export const MIGRATIONS: Migration[] = [
       `CREATE UNIQUE INDEX IF NOT EXISTS admins_email_key ON admins (email) WHERE email IS NOT NULL`,
     ],
   },
+  {
+    id: "002_assessments",
+    statements: [
+      /* ───── Hasil asesmen ─────
+         Satu baris per asesmen yang diselesaikan. Skor dihitung di frontend
+         (src/utils/scoringEngine.ts), lalu divalidasi backend sebelum disimpan. */
+      `CREATE TABLE IF NOT EXISTS assessments (
+         id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+         user_id           UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+         answers           JSONB NOT NULL,     -- [{ questionId, selectedValue }]
+         dimension_scores  JSONB NOT NULL,     -- { frequency, reliance, transparency, ethics, autonomy }
+         persona           TEXT NOT NULL,
+         dominant_weakness TEXT NOT NULL,
+         created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+       )`,
+      `CREATE INDEX IF NOT EXISTS assessments_user_created_idx
+         ON assessments (user_id, created_at DESC)`,
+    ],
+  },
 ];
 
 /** Id migrasi dari versi rancangan awal (dengan tanggal lahir dll.) yang sudah tidak dipakai. */

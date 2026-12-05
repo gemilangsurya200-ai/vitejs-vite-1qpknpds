@@ -10,4 +10,5 @@ export async function setupDatabase(): Promise<void> {
 export { runMigrations } from "./migrations";
 export * from "./users.repo";
 export * from "./admins.repo";
+export * from "./assessments.repo";
 export { ConflictError, ValidationError, MIN_PASSWORD_LENGTH } from "./password";
