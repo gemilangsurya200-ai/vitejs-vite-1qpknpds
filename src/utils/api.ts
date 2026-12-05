@@ -4,10 +4,13 @@ import type {
   StudentAssessmentRecord,
   UserProfile,
 } from "../types";
-import { clearSession, getToken } from "./storage";
 
 /**
  * Penghubung frontend ke backend Express.
+ *
+ * Login memakai COOKIE httpOnly yang diatur backend. Frontend tidak menyimpan
+ * token apa pun: browser otomatis mengirim cookie itu ke /api
+ * (credentials: "include"), dan JavaScript tidak bisa membacanya.
  *
  * Saat development (npm run dev), alamat /api diteruskan Vite ke backend di
  * http://localhost:4000 (lihat vite.config.js), jadi VITE_API_URL tidak perlu diisi.
@@ -41,7 +44,7 @@ export class ApiError extends Error {
   }
 }
 
-/** Dipanggil saat token ditolak server (mis. kedaluwarsa); App memakainya untuk kembali ke halaman login. */
+/** Dipanggil saat sesi ditolak server di tengah pemakaian (mis. kedaluwarsa); App memakainya untuk kembali ke halaman login. */
 let onUnauthorized: (() => void) | null = null;
 export function setUnauthorizedHandler(handler: (() => void) | null) {
   onUnauthorized = handler;
@@ -51,18 +54,18 @@ async function request<T>(
   method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
   body?: unknown,
-  options: { auth?: boolean } = {}
+  /** inSession: permintaan dari pengguna yang sedang login → jika sesi ditolak, kembali ke halaman login */
+  options: { inSession?: boolean } = {}
 ): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const token = options.auth ? getToken() : null;
-  if (token) headers.Authorization = `Bearer ${token}`;
 
   let res: Response;
   try {
     res = await fetch(`${API_BASE}/api${path}`, {
       method,
       headers,
+      credentials: "include", // kirim cookie sesi
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
@@ -79,8 +82,7 @@ async function request<T>(
 
   if (!res.ok) {
     const code = data.code ?? (res.status >= 500 ? "SERVER_ERROR" : "VALIDATION");
-    if (options.auth && (res.status === 401 || code === "ACCOUNT_DISABLED")) {
-      clearSession();
+    if (options.inSession && (res.status === 401 || code === "ACCOUNT_DISABLED")) {
       onUnauthorized?.();
     }
     throw new ApiError(res.status, code, data.message ?? "Permintaan gagal.");
@@ -99,35 +101,37 @@ export interface RegisterPayload {
 
 export const api = {
   register: (payload: RegisterPayload) =>
-    request<{ user: UserProfile; token: string }>("POST", "/auth/register", payload),
+    request<{ user: UserProfile }>("POST", "/auth/register", payload),
 
   login: (identifier: string, password: string, remember: boolean) =>
-    request<{ user: UserProfile; token: string }>("POST", "/auth/login", {
-      identifier,
-      password,
-      remember,
-    }),
+    request<{ user: UserProfile }>("POST", "/auth/login", { identifier, password, remember }),
 
-  me: () => request<{ user: UserProfile }>("GET", "/auth/me", undefined, { auth: true }),
+  logout: () => request<{ success: true }>("POST", "/auth/logout"),
+
+  /** Mahasiswa yang sedang login (dipakai saat halaman dibuka). */
+  me: () => request<{ user: UserProfile }>("GET", "/auth/me"),
 
   latestAssessment: () =>
     request<{ assessment: AssessmentResult | null }>("GET", "/assessments/latest", undefined, {
-      auth: true,
+      inSession: true,
     }),
 
   saveAssessment: (payload: Omit<AssessmentResult, "id" | "timestamp"> & { answers: AssessmentAnswer[] }) =>
-    request<{ assessment: AssessmentResult }>("POST", "/assessments", payload, { auth: true }),
+    request<{ assessment: AssessmentResult }>("POST", "/assessments", payload, { inSession: true }),
 
   /* ───────── Admin ───────── */
 
   adminLogin: (username: string, password: string) =>
-    request<{ admin: AdminProfile; token: string }>("POST", "/admin/login", { username, password }),
+    request<{ admin: AdminProfile }>("POST", "/admin/login", { username, password }),
 
-  adminMe: () => request<{ admin: AdminProfile }>("GET", "/admin/me", undefined, { auth: true }),
+  adminLogout: () => request<{ success: true }>("POST", "/admin/logout"),
+
+  /** Admin yang sedang login (dipakai saat halaman dibuka). */
+  adminMe: () => request<{ admin: AdminProfile }>("GET", "/admin/me"),
 
   adminStudents: () =>
     request<{ records: StudentAssessmentRecord[] }>("GET", "/admin/students", undefined, {
-      auth: true,
+      inSession: true,
     }),
 };
 

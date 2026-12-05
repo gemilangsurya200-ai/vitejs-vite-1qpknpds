@@ -16,12 +16,43 @@ export function createApp() {
   // CORS_ORIGIN=http://localhost:5173,https://ai-ethic-meter.vercel.app
   const allowedOrigins = (process.env.CORS_ORIGIN || "http://localhost:5173")
     .split(",")
-    .map((o) => o.trim())
+    .map((o) => o.trim().replace(/\/+$/, ""))
     .filter(Boolean);
 
-  // Perlu di belakang hosting (Render, Railway, dll.) agar req.ip berisi IP asli pengguna
+  // Perlu di belakang hosting (Vercel, Render, dll.) agar req.ip berisi IP asli pengguna
   app.set("trust proxy", 1);
-  app.use(cors({ origin: allowedOrigins }));
+
+  /**
+   * Perlindungan CSRF (cek Origin).
+   * Karena sesi memakai cookie, browser mengirim cookie itu otomatis. Permintaan yang
+   * MENGUBAH data (POST/PUT/PATCH/DELETE) hanya diterima dari:
+   *  - halaman di alamat yang sama dengan API (mis. satu domain Vercel, atau StackBlitz
+   *    lewat proxy Vite), atau
+   *  - alamat yang terdaftar di CORS_ORIGIN.
+   * Situs lain yang mencoba mengirim permintaan atas nama pengguna akan ditolak.
+   */
+  app.use((req, res, next) => {
+    if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
+    const origin = req.get("origin");
+    if (!origin) return next(); // bukan dari browser (mis. curl / tes server)
+
+    let originHost: string | null = null;
+    try {
+      originHost = new URL(origin).host;
+    } catch {
+      originHost = null;
+    }
+    const requestHost = (req.get("x-forwarded-host") ?? req.get("host") ?? "").split(",")[0].trim();
+    const sameOrigin = originHost !== null && originHost === requestHost;
+
+    if (sameOrigin || allowedOrigins.includes(origin.replace(/\/+$/, ""))) return next();
+
+    console.warn(`[origin] Permintaan ditolak dari "${origin}".`);
+    return sendError(res, 403, "FORBIDDEN", "Permintaan dari alamat ini tidak diizinkan.");
+  });
+
+  // credentials: true → izinkan cookie sesi dikirim dari alamat di CORS_ORIGIN
+  app.use(cors({ origin: allowedOrigins, credentials: true }));
   app.use(express.json({ limit: "100kb" }));
 
   // Halaman depan backend: backend hanya berisi API, tampilan aplikasinya ada di frontend

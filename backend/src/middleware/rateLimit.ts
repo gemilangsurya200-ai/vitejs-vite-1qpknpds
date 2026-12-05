@@ -47,3 +47,31 @@ export function recordLoginFailure(ip: string | undefined, identifier: string): 
 export function clearLoginFailures(ip: string | undefined, identifier: string): void {
   failures.delete(keyOf(ip, identifier));
 }
+
+/* ───────── Pendaftaran akun ─────────
+ * Dihitung per alamat IP, tetapi dengan batas longgar: di Wi-Fi kampus banyak
+ * mahasiswa keluar lewat IP yang sama, dan satu kelas bisa mendaftar bersamaan.
+ * Batas ini hanya untuk mencegah pembuatan akun massal oleh bot.
+ */
+const MAX_REGISTRATIONS_PER_IP = 60;
+const REGISTER_WINDOW_MS = 15 * 60 * 1000; // 15 menit
+const registrations = new Map<string, { count: number; resetAt: number }>();
+
+/** Mencatat satu percobaan daftar. Mengembalikan detik tunggu jika batas terlampaui, selain itu 0. */
+export function registerAttempt(ip: string | undefined): number {
+  const key = ip ?? "unknown";
+  const now = Date.now();
+  const entry = registrations.get(key);
+  if (!entry || now >= entry.resetAt) {
+    registrations.set(key, { count: 1, resetAt: now + REGISTER_WINDOW_MS });
+    return 0;
+  }
+  if (entry.count >= MAX_REGISTRATIONS_PER_IP) {
+    return Math.ceil((entry.resetAt - now) / 1000);
+  }
+  entry.count += 1;
+  if (registrations.size > 10_000) {
+    for (const [k, v] of registrations) if (now >= v.resetAt) registrations.delete(k);
+  }
+  return 0;
+}

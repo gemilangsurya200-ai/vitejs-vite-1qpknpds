@@ -3,8 +3,8 @@ import crypto from "crypto";
 /**
  * Token login (format JWT, ditandatangani HMAC-SHA256).
  *
- * Setelah login berhasil, backend memberi token ini ke frontend. Frontend
- * mengirimnya kembali di header `Authorization: Bearer <token>` pada setiap
+ * Setelah login berhasil, backend menyimpan token ini di cookie httpOnly
+ * (lihat auth/session.ts). Browser mengirimnya kembali otomatis pada setiap
  * permintaan, sehingga backend tahu siapa yang sedang login.
  *
  * Kuncinya diambil dari JWT_SECRET di .env. Siapa pun yang tahu kunci ini bisa

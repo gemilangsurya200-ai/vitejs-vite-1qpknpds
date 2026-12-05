@@ -8,12 +8,7 @@ import Dashboard from "./pages/Dashboard";
 import AdminDashboardView from "./pages/AdminDashboardView";
 import { translations, type Language } from "./data/translations";
 import { api, ApiError, setUnauthorizedHandler } from "./utils/api";
-import {
-  clearSession,
-  getSession,
-  removeLegacyLocalData,
-  saveSession,
-} from "./utils/storage";
+import { removeLegacyLocalData } from "./utils/storage";
 import {
   calculateDimensionScores,
   determinePersona,
@@ -52,32 +47,33 @@ export default function App() {
     setView(assessment ? "dashboard" : "assessment");
   };
 
-  /* ───────── Saat halaman dibuka: lanjutkan sesi yang tersimpan ───────── */
+  /* ───────── Saat halaman dibuka: lanjutkan sesi (cookie) yang masih berlaku ───────── */
   useEffect(() => {
     removeLegacyLocalData();
-    // Token ditolak server di tengah pemakaian (kedaluwarsa/akun dinonaktifkan) → kembali ke login
+    // Sesi ditolak server di tengah pemakaian (kedaluwarsa/akun dinonaktifkan) → kembali ke login
     setUnauthorizedHandler(() => {
       setNotice(translations[language].errorSessionExpired);
       goToLogin();
     });
 
-    const session = getSession();
-    if (!session) {
-      setView("auth");
-      return;
-    }
-
     (async () => {
+      // Tanyakan ke server siapa yang sedang login (cookie dikirim otomatis oleh browser)
+      const [student, admin] = await Promise.allSettled([api.me(), api.adminMe()]);
       try {
-        if (session.role === "admin") {
-          await api.adminMe();
-          setView("admin");
-        } else {
-          const { user: profile } = await api.me();
-          await enterAsStudent(profile);
+        if (student.status === "fulfilled") {
+          await enterAsStudent(student.value.user);
+          return;
         }
+        if (admin.status === "fulfilled") {
+          setView("admin");
+          return;
+        }
+        const networkDown = [student, admin].some(
+          (r) => r.status === "rejected" && r.reason instanceof ApiError && r.reason.code === "NETWORK"
+        );
+        if (networkDown) setNotice(translations[language].errorNetwork);
+        setView("auth");
       } catch (err) {
-        // Server tidak terjangkau: sesi dibiarkan, tampilkan pesan. Token tidak valid: sudah dihapus api.ts.
         if (err instanceof ApiError && err.code === "NETWORK") {
           setNotice(translations[language].errorNetwork);
         }
@@ -92,15 +88,13 @@ export default function App() {
   /* ───────── Login / daftar (error dilempar ke form untuk ditampilkan) ───────── */
 
   const handleLogin = async (identifier: string, password: string, remember: boolean) => {
-    const { user: profile, token } = await api.login(identifier, password, remember);
-    saveSession(token, "user", remember);
+    const { user: profile } = await api.login(identifier, password, remember);
     setNotice("");
     await enterAsStudent(profile);
   };
 
   const handleRegister = async (data: RegisterData) => {
-    const { user: profile, token } = await api.register(data);
-    saveSession(token, "user", false);
+    const { user: profile } = await api.register(data);
     setNotice("");
     setUser(profile);
     setResult(null);
@@ -108,16 +102,21 @@ export default function App() {
   };
 
   const handleAdminLogin = async (username: string, password: string) => {
-    const { token } = await api.adminLogin(username, password);
-    saveSession(token, "admin", false);
+    await api.adminLogin(username, password);
     setNotice("");
     setView("admin");
   };
 
-  const handleLogout = () => {
-    clearSession();
+  /** Keluar: minta server menghapus cookie sesi, lalu kembali ke halaman login. */
+  const handleLogout = async () => {
+    const wasAdmin = view === "admin";
+    try {
+      await (wasAdmin ? api.adminLogout() : api.logout());
+    } catch {
+      // Server tidak terjangkau: tetap kembali ke halaman login. Cookie akan kedaluwarsa sendiri.
+    }
     setNotice("");
-    goToLogin();
+    goToLogin(wasAdmin ? "admin" : "login");
   };
 
   /* ───────── Asesmen selesai: hitung skor, tampilkan, simpan ke server ───────── */

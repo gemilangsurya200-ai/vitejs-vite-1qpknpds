@@ -1,15 +1,21 @@
 import { Router } from "express";
-import { TOKEN_TTL_SECONDS, signToken } from "../auth/token";
+import { endSession, startSession } from "../auth/session";
 import { authenticateUser, createUser } from "../db";
 import { HttpError, asyncHandler } from "../http";
 import { requireUser } from "../middleware/auth";
-import { clearLoginFailures, loginBlockedFor, recordLoginFailure } from "../middleware/rateLimit";
+import {
+  clearLoginFailures,
+  loginBlockedFor,
+  recordLoginFailure,
+  registerAttempt,
+} from "../middleware/rateLimit";
 
 /**
  * Akun mahasiswa — dipasang di /api/auth
  *
- *   POST /api/auth/register   daftar akun baru, langsung login
+ *   POST /api/auth/register   daftar akun baru, langsung login (cookie sesi)
  *   POST /api/auth/login      login dengan NIM/email + kata sandi
+ *   POST /api/auth/logout     keluar (hapus cookie sesi)
  *   GET  /api/auth/me         data mahasiswa yang sedang login
  */
 const router = Router();
@@ -18,10 +24,19 @@ const router = Router();
 router.post(
   "/register",
   asyncHandler(async (req, res) => {
+    const waitSeconds = registerAttempt(req.ip);
+    if (waitSeconds > 0) {
+      throw new HttpError(
+        429,
+        "TOO_MANY_ATTEMPTS",
+        `Terlalu banyak pendaftaran dari jaringan ini. Coba lagi dalam ${Math.ceil(waitSeconds / 60)} menit.`
+      );
+    }
+
     const { fullName, identifier, academicLevel, password } = req.body ?? {};
     const user = await createUser({ fullName, identifier, academicLevel, password });
-    const token = signToken(user.id, "user", TOKEN_TTL_SECONDS.short);
-    res.status(201).json({ success: true, user, token });
+    startSession(res, "user", user.id, false);
+    res.status(201).json({ success: true, user });
   })
 );
 
@@ -53,10 +68,16 @@ router.post(
     }
 
     clearLoginFailures(req.ip, identifier);
-    const ttl = remember === true ? TOKEN_TTL_SECONDS.long : TOKEN_TTL_SECONDS.short;
-    res.json({ success: true, user: result.user, token: signToken(result.user.id, "user", ttl) });
+    startSession(res, "user", result.user.id, remember === true);
+    res.json({ success: true, user: result.user });
   })
 );
+
+// POST /api/auth/logout
+router.post("/logout", (_req, res) => {
+  endSession(res, "user");
+  res.json({ success: true });
+});
 
 // GET /api/auth/me
 router.get("/me", requireUser, (req, res) => {

@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { TOKEN_TTL_SECONDS, signToken } from "../auth/token";
+import { endSession, startSession } from "../auth/session";
 import {
   authenticateAdmin,
   deleteUser,
@@ -16,6 +16,7 @@ import { clearLoginFailures, loginBlockedFor, recordLoginFailure } from "../midd
  * Dosen / Admin — dipasang di /api/admin
  *
  *   POST   /api/admin/login        login admin (username + kata sandi dari tabel admins)
+ *   POST   /api/admin/logout       keluar (hapus cookie sesi admin)
  *   GET    /api/admin/me           data admin yang sedang login
  *   GET    /api/admin/students     asesmen terakhir setiap mahasiswa (untuk dashboard)
  *   GET    /api/admin/users        daftar akun mahasiswa (?search=&status=&limit=&offset=)
@@ -52,9 +53,16 @@ router.post(
     }
 
     clearLoginFailures(req.ip, key);
-    res.json({ success: true, admin, token: signToken(admin.id, "admin", TOKEN_TTL_SECONDS.admin) });
+    startSession(res, "admin", admin.id);
+    res.json({ success: true, admin });
   })
 );
+
+// POST /api/admin/logout
+router.post("/logout", (_req, res) => {
+  endSession(res, "admin");
+  res.json({ success: true });
+});
 
 // Semua route di bawah ini wajib login admin
 router.use(requireAdmin);

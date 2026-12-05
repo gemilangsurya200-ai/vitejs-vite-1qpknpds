@@ -1,15 +1,14 @@
 import type { NextFunction, Request, Response } from "express";
-import { verifyToken } from "../auth/token";
+import { endSession, readSession } from "../auth/session";
 import { findAdminById, findUserById, type Admin, type User } from "../db";
 import { asyncHandler, sendError } from "../http";
 
 /**
  * Middleware login.
  *
- * Membaca token dari header `Authorization: Bearer <token>`, memeriksa tanda
- * tangannya, lalu mengambil data terbaru dari database. Jadi akun yang
- * dinonaktifkan atau dihapus admin langsung tidak bisa dipakai lagi,
- * walaupun tokennya belum kedaluwarsa.
+ * Membaca cookie sesi (lihat auth/session.ts), memeriksa tanda tangannya, lalu
+ * mengambil data terbaru dari database. Jadi akun yang dinonaktifkan atau dihapus
+ * admin langsung tidak bisa dipakai lagi, walaupun cookie-nya belum kedaluwarsa.
  */
 
 declare module "express-serve-static-core" {
@@ -19,21 +18,20 @@ declare module "express-serve-static-core" {
   }
 }
 
-function readToken(req: Request) {
-  const header = req.headers.authorization ?? "";
-  if (!header.startsWith("Bearer ")) return null;
-  return verifyToken(header.slice("Bearer ".length).trim());
-}
-
 /** Hanya untuk mahasiswa yang sudah login. Mengisi req.user. */
 export const requireUser = asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
-  const payload = readToken(req);
-  if (!payload || payload.role !== "user") {
+  const session = readSession(req, "user");
+  if (!session) {
+    endSession(res, "user");
     return sendError(res, 401, "UNAUTHORIZED", "Silakan login terlebih dahulu.");
   }
-  const user = await findUserById(payload.sub);
-  if (!user) return sendError(res, 401, "UNAUTHORIZED", "Sesi tidak valid. Silakan login ulang.");
+  const user = await findUserById(session.sub);
+  if (!user) {
+    endSession(res, "user");
+    return sendError(res, 401, "UNAUTHORIZED", "Sesi tidak valid. Silakan login ulang.");
+  }
   if (user.status === "disabled") {
+    endSession(res, "user");
     return sendError(res, 403, "ACCOUNT_DISABLED", "Akun Anda dinonaktifkan. Hubungi admin.");
   }
   req.user = user;
@@ -42,12 +40,14 @@ export const requireUser = asyncHandler(async (req: Request, res: Response, next
 
 /** Hanya untuk admin yang sudah login. Mengisi req.admin. */
 export const requireAdmin = asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
-  const payload = readToken(req);
-  if (!payload || payload.role !== "admin") {
+  const session = readSession(req, "admin");
+  if (!session) {
+    endSession(res, "admin");
     return sendError(res, 401, "UNAUTHORIZED", "Silakan login sebagai admin.");
   }
-  const admin = await findAdminById(payload.sub);
+  const admin = await findAdminById(session.sub);
   if (!admin || !admin.isActive) {
+    endSession(res, "admin");
     return sendError(res, 401, "UNAUTHORIZED", "Sesi admin tidak valid. Silakan login ulang.");
   }
   req.admin = admin;
