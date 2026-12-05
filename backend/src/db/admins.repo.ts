@@ -148,6 +148,20 @@ export async function changeAdminPassword(
 }
 
 /**
+ * Mengatur ulang kata sandi admin TANPA kata sandi lama (mis. karena lupa).
+ * Hanya dipakai lewat perintah terminal `npm run admin:password`, yang memerlukan
+ * akses DATABASE_URL. Mengembalikan false jika username tidak ditemukan.
+ */
+export async function resetAdminPassword(username: string, newPassword: string): Promise<boolean> {
+  assertPasswordStrength(newPassword);
+  const rows = await query(
+    "UPDATE admins SET password_hash = $2, updated_at = now() WHERE username = $1 RETURNING id",
+    [(username ?? "").trim().toLowerCase(), await hashPassword(newPassword)]
+  );
+  return rows.length > 0;
+}
+
+/**
  * Menghapus admin. Ditolak jika ini satu-satunya admin aktif, agar sistem tidak terkunci.
  * Pengecekan dan penghapusan dilakukan dalam satu perintah SQL supaya aman dari race condition.
  */
