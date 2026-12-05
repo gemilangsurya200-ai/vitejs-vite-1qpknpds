@@ -26,3 +26,6 @@ dist-ssr
 # Rahasia (connection string database, password admin)
 .env
 backend/.env
+
+# Hasil build lokal Vercel CLI
+.vercel
